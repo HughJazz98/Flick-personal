@@ -14,6 +14,7 @@ use crate::audio::decoder_handle::{detect_file_type, DecoderHandle, FileType};
 use crate::audio::device::current_device_profile;
 use crate::audio::dsd_engine::DsdDecoderThread;
 use crate::audio::dynamics::DynamicsChain;
+use crate::audio::pitt::{self, PittChain, PittMailbox, PittMeterCells, PittMeters, PittSettings};
 use crate::audio::crossfeed::{Crossfeed, CrossfeedLevel};
 use crate::audio::equalizer::{EqBandSpec, EqParams, Equalizer};
 use crate::audio::fx::SpatialFx;
@@ -239,6 +240,22 @@ pub struct AudioCallbackData {
     convolver: Mutex<Convolver>,
     /// Lightweight compressor + limiter chain.
     dynamics: Mutex<DynamicsChain>,
+    /// Flick Mod "PittPlayer lite" chain: psychoacoustic bass before the EQ,
+    /// FET compressor -> snare resonance -> width -> sound protection after
+    /// Flick's own dynamics. Only the audio thread locks `pitt`; settings
+    /// arrive through `pitt_mailbox` so a slider move never skips a block.
+    pitt: Mutex<Box<PittChain>>,
+    pitt_mailbox: Mutex<PittMailbox>,
+    pitt_update_pending: AtomicBool,
+    pitt_pre_active: AtomicBool,
+    pitt_post_active: AtomicBool,
+    /// Any audible Pitt effect is on: leave passthrough like EQ does.
+    pitt_forces_dsp: AtomicBool,
+    pitt_meters: PittMeterCells,
+    dsp_skipped_pitt: AtomicU64,
+    /// Oversampling factor of the chain the audio thread has or will have.
+    pitt_queued_oversample: AtomicU32,
+    pitt_sample_rate: AtomicU32,
     /// Pitch shifter (semitone offset, tempo preserved). Runs at the head of
     /// the DSP chain. try_lock in callback to avoid blocking.
     pitch_shifter: Mutex<PitchShifter>,
@@ -396,6 +413,7 @@ impl AudioCallbackData {
         // Speed buffer needs to be larger to handle 2x speed (need 2x input for 1x output)
         let speed_buffer_size = buffer_size * 3;
 
+        let pitt_settings = pitt::current_settings();
         let tuning_enabled = TUNING_432HZ_ENABLED.load(Ordering::Relaxed);
         let initial_speed = if tuning_enabled {
             TUNING_432HZ_RATIO
@@ -423,6 +441,16 @@ impl AudioCallbackData {
             crossfeed: Mutex::new(Crossfeed::new(sample_rate)),
             convolver: Mutex::new(Convolver::new(sample_rate)),
             dynamics: Mutex::new(DynamicsChain::new(sample_rate)),
+            pitt: Mutex::new(Box::new(PittChain::new(sample_rate, channels, pitt_settings))),
+            pitt_mailbox: Mutex::new(PittMailbox::default()),
+            pitt_update_pending: AtomicBool::new(false),
+            pitt_pre_active: AtomicBool::new(pitt_settings.bass_enabled),
+            pitt_post_active: AtomicBool::new(pitt_post_enabled(&pitt_settings)),
+            pitt_forces_dsp: AtomicBool::new(pitt_settings.any_effect_enabled()),
+            pitt_meters: PittMeterCells::default(),
+            dsp_skipped_pitt: AtomicU64::new(0),
+            pitt_queued_oversample: AtomicU32::new(pitt_settings.fet_oversample),
+            pitt_sample_rate: AtomicU32::new(sample_rate),
             pitch_shifter: Mutex::new(PitchShifter::new(sample_rate, channels)),
             pitch_shift_forces_dsp: AtomicBool::new(false),
             eq_forces_dsp: AtomicBool::new(false),
@@ -834,6 +862,89 @@ impl AudioCallbackData {
         self.equalizer_update_pending.store(false, Ordering::Release);
     }
 
+    fn publish_pitt_flags(&self, s: &PittSettings) {
+        self.pitt_pre_active.store(s.bass_enabled, Ordering::Relaxed);
+        self.pitt_post_active.store(pitt_post_enabled(s), Ordering::Relaxed);
+        self.pitt_forces_dsp.store(s.any_effect_enabled(), Ordering::Relaxed);
+    }
+
+    /// Command side: hand new settings to the audio thread. A changed
+    /// oversampling factor builds a fresh chain here, off the audio thread.
+    pub(crate) fn queue_pitt_settings(&self, s: PittSettings) {
+        let sample_rate = self.pitt_sample_rate.load(Ordering::Relaxed);
+        let mut mail = self.pitt_mailbox.lock();
+        drop(mail.retired.take());
+        let rebuild = match &mail.chain {
+            Some(c) => c.needs_rebuild_for(&s),
+            None => self.pitt_oversample() != s.fet_oversample as usize,
+        };
+        if rebuild {
+            mail.chain = Some(Box::new(PittChain::new(sample_rate, self.channels, s)));
+            mail.settings = None;
+        } else if let Some(c) = mail.chain.as_mut() {
+            c.apply(s);
+        } else {
+            mail.settings = Some(s);
+        }
+        drop(mail);
+        self.pitt_queued_oversample.store(s.fet_oversample, Ordering::Relaxed);
+        // Turning effects on takes effect now; turning them off waits until
+        // the audio thread has applied it (otherwise a stage would stop a
+        // block early with stale gain).
+        if s.bass_enabled {
+            self.pitt_pre_active.store(true, Ordering::Relaxed);
+        }
+        if pitt_post_enabled(&s) {
+            self.pitt_post_active.store(true, Ordering::Relaxed);
+        }
+        if s.any_effect_enabled() {
+            self.pitt_forces_dsp.store(true, Ordering::Relaxed);
+        }
+        self.pitt_update_pending.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn queue_pitt_reset_tuning(&self) {
+        let mut mail = self.pitt_mailbox.lock();
+        drop(mail.retired.take());
+        mail.reset_tuning = true;
+        drop(mail);
+        self.pitt_update_pending.store(true, Ordering::Release);
+    }
+
+    fn pitt_oversample(&self) -> usize {
+        self.pitt_queued_oversample.load(Ordering::Relaxed) as usize
+    }
+
+    /// Audio thread: take whatever the mailbox holds. Never allocates/frees.
+    fn apply_pending_pitt(&self) {
+        if !self.pitt_update_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(mut mail) = self.pitt_mailbox.try_lock() else {
+            return;
+        };
+        let Some(mut chain) = self.pitt.try_lock() else {
+            return;
+        };
+        if let Some(new_chain) = mail.chain.take() {
+            let old = std::mem::replace(&mut *chain, new_chain);
+            mail.retired = Some(old);
+        }
+        if let Some(s) = mail.settings.take() {
+            chain.apply(s);
+        }
+        if std::mem::take(&mut mail.reset_tuning) {
+            chain.reset_snare_tuning();
+        }
+        let s = chain.settings();
+        self.publish_pitt_flags(&s);
+        self.pitt_update_pending.store(false, Ordering::Release);
+    }
+
+    pub fn pitt_meters(&self) -> PittMeters {
+        self.pitt_meters.load()
+    }
+
     #[inline]
     pub fn channels(&self) -> usize {
         self.channels
@@ -937,7 +1048,9 @@ impl AudioCallbackData {
         let eq = self.eq_forces_dsp.load(Ordering::Relaxed);
         let crossfeed = self.crossfeed_forces_dsp.load(Ordering::Relaxed);
         let replaygain = self.replaygain_forces_dsp.load(Ordering::Relaxed);
+        let pitt = self.pitt_forces_dsp.load(Ordering::Relaxed);
         mode == PipelineMode::Passthrough as u8
+            && !pitt
             && !tuning
             && !crossfade
             && !pitch
@@ -989,6 +1102,15 @@ impl AudioCallbackData {
         self.crossfeed.lock().rebind_sample_rate(sample_rate);
         self.convolver.lock().reconfigure_sample_rate(sample_rate);
         *self.dynamics.lock() = DynamicsChain::new(sample_rate);
+        {
+            let s = pitt::current_settings();
+            *self.pitt.lock() = Box::new(PittChain::new(sample_rate, self.channels, s));
+            *self.pitt_mailbox.lock() = PittMailbox::default();
+            self.pitt_queued_oversample.store(s.fet_oversample, Ordering::Relaxed);
+            self.pitt_sample_rate.store(sample_rate, Ordering::Relaxed);
+            self.pitt_update_pending.store(false, Ordering::Release);
+            self.publish_pitt_flags(&s);
+        }
         self.compressor_enabled.store(false, Ordering::Relaxed);
         self.limiter_enabled.store(false, Ordering::Relaxed);
         let semitones = self.pitch_shifter.lock().semitones();
@@ -1363,6 +1485,21 @@ impl AudioEngineHandle {
     /// Get sample rate.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// Flick Mod effects: apply new settings (takes effect next audio block).
+    pub fn set_pitt_effects(&self, settings: PittSettings) {
+        self.callback_data.queue_pitt_settings(settings);
+    }
+
+    /// Flick Mod effects: forget the learned snare frequency (new track).
+    pub fn reset_pitt_snare_tuning(&self) {
+        self.callback_data.queue_pitt_reset_tuning();
+    }
+
+    /// Flick Mod effects: latest meter readouts.
+    pub fn pitt_meters(&self) -> PittMeters {
+        self.callback_data.pitt_meters()
     }
 
     /// Get number of channels.
@@ -4020,6 +4157,12 @@ fn volume_to_gain(volume: f32) -> f32 {
 /// mutexes out of the real-time callback entirely. An active effect whose lock
 /// is busy is counted as skipped instead of being silently bypassed.
 #[inline]
+/// The post stages run when an audible effect is on. Sound Protection only
+/// guards what the effects add, so on its own it leaves the signal untouched.
+fn pitt_post_enabled(s: &PittSettings) -> bool {
+    s.any_effect_enabled()
+}
+
 fn process_dsp_effects(data: &AudioCallbackData, output: &mut [f32], channels: usize, volume: f32) {
     if data.pitch_shift_forces_dsp.load(Ordering::Relaxed) {
         match data.pitch_shifter.try_lock() {
@@ -4027,6 +4170,22 @@ fn process_dsp_effects(data: &AudioCallbackData, output: &mut [f32], channels: u
             None => {
                 data.dsp_skipped_pitch.fetch_add(1, Ordering::Relaxed);
             }
+        }
+    }
+    let pitt_pre = data.pitt_pre_active.load(Ordering::Relaxed);
+    let pitt_post = data.pitt_post_active.load(Ordering::Relaxed);
+    let mut pitt_chain = if pitt_pre || pitt_post {
+        let guard = data.pitt.try_lock();
+        if guard.is_none() {
+            data.dsp_skipped_pitt.fetch_add(1, Ordering::Relaxed);
+        }
+        guard
+    } else {
+        None
+    };
+    if pitt_pre {
+        if let Some(chain) = pitt_chain.as_mut() {
+            chain.process_pre(output, channels);
         }
     }
     if data.eq_forces_dsp.load(Ordering::Relaxed) {
@@ -4071,6 +4230,12 @@ fn process_dsp_effects(data: &AudioCallbackData, output: &mut [f32], channels: u
             }
         }
     }
+    if let Some(mut chain) = pitt_chain.take() {
+        if pitt_post {
+            chain.process_post(output, channels);
+        }
+        data.pitt_meters.store(&chain.meters());
+    }
 
     // Volume is always applied last, after all DSP processing. This is also the
     // single point where the callback measures the final signal level without
@@ -4113,6 +4278,7 @@ pub(crate) fn audio_callback(
     }
 
     data.apply_pending_equalizer();
+    data.apply_pending_pitt();
 
     // Passthrough path: raw samples from decoder straight to output.
     if data.pipeline_mode.load(Ordering::Relaxed) == PipelineMode::Dop as u8 {
@@ -6484,6 +6650,65 @@ mod tests {
 
         data.set_replaygain_db(0.0);
         assert!(data.is_passthrough());
+    }
+
+    #[test]
+    fn pitt_effects_leave_passthrough_and_process() {
+        let data = build_passthrough_callback_data(48_000, 2);
+        assert!(data.is_passthrough());
+        let sine: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.03).sin() * 0.9).collect();
+
+        // Off: untouched, still bit-perfect.
+        let mut buf = sine.clone();
+        process_dsp_effects(&data, &mut buf, 2, 1.0);
+        assert_eq!(buf, sine);
+
+        // FET on (default 8x): queued, applied at the next block boundary.
+        let on = PittSettings { fet_enabled: true, fet_input_db: 12.0, ..PittSettings::default() };
+        data.queue_pitt_settings(on);
+        assert!(!data.is_passthrough());
+        data.apply_pending_pitt();
+        let mut buf = sine.clone();
+        for c in buf.chunks_mut(512) {
+            process_dsp_effects(&data, c, 2, 1.0);
+        }
+        assert_ne!(buf, sine);
+        let m = data.pitt_meters();
+        assert!(m.fet_gain_reduction_db > 1.0, "gr {}", m.fet_gain_reduction_db);
+        let ceiling = 10f32.powf(-1.0 / 20.0) + 1e-6;
+        assert!(buf.iter().all(|v| v.abs() <= ceiling), "protection ceiling held");
+
+        // Oversampling change rebuilds off the audio thread and swaps in.
+        data.queue_pitt_settings(PittSettings { fet_oversample: 2, ..on });
+        data.apply_pending_pitt();
+        assert!(data.pitt_mailbox.lock().retired.is_some());
+        let mut buf = sine.clone();
+        process_dsp_effects(&data, &mut buf, 2, 1.0);
+
+        // All off again: back to bit-perfect.
+        data.queue_pitt_settings(PittSettings::default());
+        data.apply_pending_pitt();
+        assert!(data.is_passthrough());
+        let mut buf = sine.clone();
+        process_dsp_effects(&data, &mut buf, 2, 1.0);
+        assert_eq!(buf, sine);
+    }
+
+    #[test]
+    fn pitt_bass_runs_before_eq_stage_and_snare_reset_is_queued() {
+        let data = build_passthrough_callback_data(44_100, 2);
+        data.queue_pitt_settings(PittSettings { bass_enabled: true, protection_enabled: false, ..PittSettings::default() });
+        data.apply_pending_pitt();
+        assert!(data.pitt_pre_active.load(Ordering::Relaxed));
+        let sine: Vec<f32> = (0..8820).map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 60.0 / 44_100.0).sin() * 0.5).collect();
+        let mut buf = sine.clone();
+        for c in buf.chunks_mut(256) {
+            process_dsp_effects(&data, c, 2, 1.0);
+        }
+        assert_ne!(buf, sine);
+        data.queue_pitt_reset_tuning();
+        data.apply_pending_pitt();
+        assert!(!data.pitt_update_pending.load(Ordering::Relaxed));
     }
 
     #[test]

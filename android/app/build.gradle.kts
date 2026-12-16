@@ -3,11 +3,19 @@ plugins {
     id("kotlin-android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("dev.flutter.flutter-gradle-plugin")
-    id("com.google.gms.google-services")
 }
 
 import java.io.File
 import java.util.Properties
+
+// Only when a Firebase config is present (forks and CI builds have none and
+// the app does not use Firebase).
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
+// Flick Mod builds (-PflickMod=true) install beside regular Flick.
+val flickMod = (project.findProperty("flickMod") as String?) == "true"
 
 val keystoreProperties = Properties()
 val keystoreFile = rootProject.file("key.properties")
@@ -49,6 +57,12 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["appLabel"] = "Flick"
+        if (flickMod) {
+            applicationIdSuffix = ".mod"
+            versionNameSuffix = "-mod"
+            manifestPlaceholders["appLabel"] = "Flick Mod"
+        }
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")

@@ -8,6 +8,7 @@ import 'package:flick/core/theme/app_colors.dart';
 import 'package:flick/core/theme/adaptive_color_provider.dart';
 import 'package:flick/models/audio_engine_type.dart';
 import 'package:flick/features/settings/screens/equalizer_screen.dart';
+import 'package:flick/features/settings/screens/pitt_effects_screen.dart';
 import 'package:flick/features/settings/screens/uac2_settings_screen.dart';
 import 'package:flick/features/settings/widgets/settings_widgets.dart';
 import 'package:flick/services/android_audio_device_service.dart';
@@ -69,6 +70,19 @@ class _AudioSettingsScreenState extends ConsumerState<AudioSettingsScreen> {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => const EqualizerScreen(),
+                    ),
+                  );
+                },
+              ),
+              const SettingsDivider(),
+              NavigationSetting(
+                icon: LucideIcons.sparkles,
+                title: 'Flick Mod Effects',
+                subtitle: 'FET compressor, snare ring booster, bass, width',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PittEffectsScreen(),
                     ),
                   );
                 },

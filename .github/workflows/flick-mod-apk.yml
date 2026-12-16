@@ -1,0 +1,119 @@
+name: Flick Mod APK
+
+# Builds the Flick Mod (PittPlayer-lite effects) APK on every push to the
+# flick-mod branch. Download it from the run's "Artifacts" section.
+on:
+  push:
+    branches: [flick-mod-effects]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Build arm64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install flutter_rust_bridge codegen 2.13.0
+        uses: baptiste0928/cargo-install@v3
+        with:
+          crate: flutter_rust_bridge_codegen
+          version: "=2.13.0"
+
+      - name: Rust unit tests (effects + engine)
+        run: cargo test --lib --manifest-path rust/Cargo.toml pitt
+
+      - name: pub get
+        run: flutter pub get
+
+      - name: Regenerate Rust bindings
+        run: flutter_rust_bridge_codegen generate
+
+      - name: build_runner
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Save regenerated sources
+        if: always()
+        run: |
+          git add -A lib rust
+          git diff --cached --name-only > generated-files.txt
+          git diff --cached --binary > generated.patch
+          cat generated-files.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generated-bindings
+          path: |
+            generated.patch
+            generated-files.txt
+
+      - name: flutter analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.FLICKMOD_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FLICKMOD_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/flickmod.jks
+            PW="$KEYSTORE_PASSWORD"
+            echo "Using the stored Flick Mod signing key."
+          else
+            PW="$(openssl rand -hex 24)"
+            keytool -genkeypair -keystore android/flickmod.jks -alias flickmod \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PW" -keypass "$PW" -dname "CN=Flick Mod" >/dev/null
+            echo "::warning::No FLICKMOD_KEYSTORE_B64 secret: signed with a one-off key, so this APK can't update a previous install."
+          fi
+          {
+            echo "storeFile=flickmod.jks"
+            echo "storePassword=$PW"
+            echo "keyAlias=flickmod"
+            echo "keyPassword=$PW"
+          } > android/key.properties
+
+      - name: Build APK
+        env:
+          ORG_GRADLE_PROJECT_flickMod: "true"
+        run: flutter build apk --release --flavor full --target-platform android-arm64
+
+      - name: Rename
+        run: |
+          mkdir -p out
+          cp build/app/outputs/flutter-apk/app-full-release.apk \
+            "out/flick-mod-${GITHUB_SHA::7}.apk"
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flick-mod-apk
+          path: out/*.apk
+          retention-days: 30

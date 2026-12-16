@@ -1837,6 +1837,25 @@ class PlayerService {
     return _sessionManager.syncRouteSelection(reason: reason);
   }
 
+  /// Flick Mod: re-resolve the engine after effects were switched on or off
+  /// and, if a track is playing on the wrong engine, carry on from the same
+  /// position on the right one.
+  Future<void> applyEffectsRouteChange({required String reason}) async {
+    await syncAudioRouteSelection(reason: reason);
+    var wantsRust = _sessionManager.selectedMode.usesRustBackend;
+    if (wantsRust != isUsingRustBackend) {
+      // A route sync already in flight may have answered for the old state.
+      await syncAudioRouteSelection(reason: reason);
+      wantsRust = _sessionManager.selectedMode.usesRustBackend;
+    }
+    if (wantsRust == isUsingRustBackend || !isPlayingNotifier.value) {
+      return;
+    }
+    if (_castingService.isActive) return;
+    await pause();
+    await resume();
+  }
+
   /// Re-arms the direct USB engine after a startup fallback and, when a track
   /// is playing, re-attaches playback to the exclusive path.
   Future<bool> retryDirectUsbForCurrentDevice() async {

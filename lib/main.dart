@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flick/services/pitt_effects_service.dart';
 import 'package:flick/src/rust/frb_generated.dart';
 import 'package:flick/app/app.dart';
 import 'package:flick/data/database.dart';
@@ -52,6 +53,8 @@ Future<void> main() async {
 
   await RustLib.init();
   _subscribeRustLogs();
+  // Flick Mod: hand saved effect settings to Rust before any engine starts.
+  await PittEffectsService.instance.initialize();
   unawaited(ProcessExitDiagnosticsService().reportPreviousExits());
 
   await Database.init();
@@ -81,6 +84,7 @@ void _subscribeRustLogs() {
 }
 
 Future<void> _bootstrapAppAfterFirstFrame() async {
+  PittEffectsService.instance.attachToPlayer(PlayerService());
   unawaited(DisplayModeService().initialize());
   unawaited(
     _requestNotificationPermission().catchError(

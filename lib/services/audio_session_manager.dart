@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flick/models/audio_engine_type.dart';
 import 'package:flick/services/android_audio_device_service.dart';
 import 'package:flick/services/eq_engine_hint.dart';
+import 'package:flick/services/pitt_engine_hint.dart';
 import 'package:flick/services/uac2_preferences_service.dart';
 import 'package:flick/services/uac2_service.dart';
 import 'package:flick/src/rust/api/audio_api.dart' as rust_audio;
@@ -311,6 +312,14 @@ class AudioSessionManager {
       'detectedDap=${dapInfo.brand ?? 'none'}',
     );
 
+    if (info.isBluetoothRoute && PittEngineHint.active) {
+      _debugLog(
+        '[Session] Selected RUST_OBOE for Bluetooth because Flick Mod '
+        'effects are on',
+      );
+      return AudioEngineType.rustOboe;
+    }
+
     if (info.isBluetoothRoute) {
       // ponytail: dapInternalHighRes is never used on BT (level loss + 5-10s
       // dropouts on A2DP); every path below uses the stable shared Rust Oboe
@@ -344,6 +353,12 @@ class AudioSessionManager {
         info.hasUsbDac ||
         capabilityReportsUsb ||
         looksLikeUsbAudioRoute) {
+      if (PittEngineHint.active && !bitPerfectEnabled) {
+        _debugLog(
+          '[Session] Selected RUST_OBOE because Flick Mod effects are on',
+        );
+        return AudioEngineType.rustOboe;
+      }
       if (EqEngineHint.parametricPeqActive && !bitPerfectEnabled) {
         _debugLog(
           '[Session] Selected RUST_OBOE because parametric EQ is enabled and '
@@ -432,6 +447,13 @@ class AudioSessionManager {
         'detectedDap=${dapInfo.brand ?? 'none'})',
       );
       return AudioEngineType.dapInternalHighRes;
+    }
+
+    if (PittEngineHint.active) {
+      _debugLog(
+        '[Session] Selected RUST_OBOE because Flick Mod effects are on',
+      );
+      return AudioEngineType.rustOboe;
     }
 
     if (audioEnginePreference == AudioEnginePreference.rustOboe) {
