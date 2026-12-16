@@ -125,3 +125,72 @@ fn more_than_two_channels_is_left_alone() {
     chain.process_post(&mut buf, 6);
     assert_eq!(buf, orig);
 }
+
+#[test]
+fn every_effect_keeps_the_signal_audible() {
+    let fs = 48_000u32;
+    let src: Vec<f32> = (0..fs as usize * 2 * 2)
+        .map(|i| ((i / 2) as f32 * 2.0 * std::f32::consts::PI * 220.0 / fs as f32).sin() * 0.5)
+        .collect();
+    let rms = |b: &[f32]| (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
+    let base = PittSettings::default();
+    let cases = [
+        ("protection only", PittSettings { ..base }),
+        ("bass", PittSettings { bass_enabled: true, ..base }),
+        ("fet", PittSettings { fet_enabled: true, ..base }),
+        ("snare", PittSettings { snare_enabled: true, ..base }),
+        ("width", PittSettings { width_enabled: true, ..base }),
+    ];
+    for (name, s) in cases {
+        let mut chain = PittChain::new(fs, 2, s);
+        let mut buf = src.clone();
+        for c in buf.chunks_mut(480) {
+            chain.process_pre(c, 2);
+            chain.process_post(c, 2);
+        }
+        let tail = &buf[buf.len() / 2..];
+        let r = rms(tail);
+        println!("{name}: rms {r:.4} (in {:.4})", rms(&src));
+        assert!(r.is_finite() && r > 0.05, "{name} went silent: rms {r}");
+    }
+}
+
+#[test]
+fn survives_leading_silence_and_odd_blocks() {
+    let rms = |b: &[f32]| (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
+    for fs in [44_100u32, 48_000, 96_000] {
+        let n = fs as usize * 3;
+        let mut src = vec![0.0f32; n * 2];
+        for i in fs as usize..n {
+            let v = (i as f32 * 2.0 * std::f32::consts::PI * 180.0 / fs as f32).sin() * 0.5
+                * if (i / 4000) % 2 == 0 { 1.0 } else { 0.2 };
+            src[2 * i] = v;
+            src[2 * i + 1] = v;
+        }
+        let base = PittSettings::default();
+        for (name, s) in [
+            ("protection", base),
+            ("bass", PittSettings { bass_enabled: true, ..base }),
+            ("fet", PittSettings { fet_enabled: true, ..base }),
+            ("snare", PittSettings { snare_enabled: true, ..base }),
+            ("width", PittSettings { width_enabled: true, ..base }),
+        ] {
+            let mut chain = PittChain::new(fs, 2, s);
+            let mut buf = src.clone();
+            let sizes = [1usize, 7, 96, 192, 241, 1024, 3];
+            let (mut pos, mut k) = (0, 0);
+            while pos < buf.len() / 2 {
+                let f = sizes[k % sizes.len()].min(buf.len() / 2 - pos);
+                let c = &mut buf[pos * 2..(pos + f) * 2];
+                chain.process_pre(c, 2);
+                chain.process_post(c, 2);
+                pos += f;
+                k += 1;
+            }
+            let tail = &buf[buf.len() * 2 / 3..];
+            let bad = buf.iter().filter(|v| !v.is_finite()).count();
+            println!("{fs} {name}: tail rms {:.4} non-finite {bad} meters {:?}", rms(tail), chain.meters());
+            assert!(bad == 0 && rms(tail) > 0.05, "{fs} {name} broke");
+        }
+    }
+}

@@ -6695,6 +6695,61 @@ mod tests {
     }
 
     #[test]
+    fn pitt_effects_through_android_burst_renderer() {
+        let fs = 48_000u32;
+        let input: Vec<f32> = (0..fs as usize * 4)
+            .flat_map(|i| {
+                let v = (i as f32 * 2.0 * std::f32::consts::PI * 200.0 / fs as f32).sin() * 0.4;
+                [v, v]
+            })
+            .collect();
+        let base = PittSettings::default();
+        for (name, s) in [
+            ("width", PittSettings { width_enabled: true, ..base }),
+            ("bass", PittSettings { bass_enabled: true, ..base }),
+            ("fet", PittSettings { fet_enabled: true, ..base }),
+            ("snare", PittSettings { snare_enabled: true, ..base }),
+        ] {
+            for passthrough in [true, false] {
+                let data = if passthrough {
+                    build_passthrough_callback_data(fs, 2)
+                } else {
+                    build_callback_data(fs, 2)
+                };
+                data.queue_pitt_settings(s);
+                data.apply_pending_pitt();
+                data.sources.lock().set_current(build_source(&input, fs, 2));
+                let (event_tx, event_rx) = bounded::<AudioEvent>(64);
+                let mut scratch = vec![0.0f32; 32_768];
+                let mut out = Vec::new();
+                for burst in [26_490usize, 960, 3, 4096, 1, 20_000, 480, 480, 480, 960, 26_490] {
+                    let mut dev = vec![(0.0f32, 0.0f32); burst];
+                    let (_chunks, panicked) = render_managed_burst(
+                        &mut scratch,
+                        burst,
+                        data.dsp_burst_frames_cap(),
+                        |chunk| audio_callback(chunk, &data, &event_tx),
+                        |start, frames, chunk| {
+                            for (k, f) in dev[start..start + frames].iter_mut().enumerate() {
+                                *f = (chunk[k * 2], chunk[k * 2 + 1]);
+                            }
+                        },
+                    );
+                    assert!(!panicked, "{name} passthrough={passthrough}: callback panicked");
+                    out.extend(dev.iter().map(|f| f.0));
+                }
+                let errs: Vec<_> = event_rx.try_iter().filter_map(|e| match e {
+                    AudioEvent::Error { message } => Some(message),
+                    _ => None,
+                }).collect();
+                let rms = (out.iter().map(|v| v * v).sum::<f32>() / out.len() as f32).sqrt();
+                println!("{name} passthrough={passthrough}: rms {rms:.4} errors {errs:?} meters {:?}", data.pitt_meters());
+                assert!(rms > 0.05, "{name} passthrough={passthrough} silent");
+            }
+        }
+    }
+
+    #[test]
     fn pitt_bass_runs_before_eq_stage_and_snare_reset_is_queued() {
         let data = build_passthrough_callback_data(44_100, 2);
         data.queue_pitt_settings(PittSettings { bass_enabled: true, protection_enabled: false, ..PittSettings::default() });

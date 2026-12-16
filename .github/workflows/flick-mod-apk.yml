@@ -49,8 +49,8 @@ jobs:
       - name: ALSA headers (host test build)
         run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
 
-      - name: Rust unit tests (effects + engine)
-        run: cargo test --lib --manifest-path rust/Cargo.toml pitt
+      - name: Rust unit tests
+        run: cargo test --lib --manifest-path rust/Cargo.toml
 
       - name: pub get
         run: flutter pub get
