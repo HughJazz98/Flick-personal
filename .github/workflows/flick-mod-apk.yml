@@ -106,10 +106,13 @@ jobs:
       - name: Flutter version
         run: flutter --version
 
-      - name: Point bindgen at the NDK headers
+      - name: Install NDK and point bindgen at its headers
+        env:
+          NDK_VERSION: 28.2.13676358 # Flutter's flutter.ndkVersion
         run: |
-          NDK="$(ls -d "$ANDROID_SDK_ROOT"/ndk/28.* | sort -V | tail -1)"
-          echo "Using NDK $NDK"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" >/dev/null
+          NDK="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
+          test -f "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/sys/types.h"
           echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot" >> "$GITHUB_ENV"
 
       - name: Build APK
