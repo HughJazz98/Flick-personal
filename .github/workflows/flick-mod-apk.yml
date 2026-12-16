@@ -30,6 +30,9 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # The project's lockfile needs >= 3.44; newer stables require an
+          # Android Gradle Plugin the project doesn't use yet.
+          flutter-version: 3.44.x
           cache: true
 
       - uses: dtolnay/rust-toolchain@stable
@@ -102,6 +105,9 @@ jobs:
             echo "keyAlias=flickmod"
             echo "keyPassword=$PW"
           } > android/key.properties
+
+      - name: Flutter version
+        run: flutter --version
 
       - name: Build APK
         env:
