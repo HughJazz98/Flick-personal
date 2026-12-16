@@ -106,6 +106,12 @@ jobs:
       - name: Flutter version
         run: flutter --version
 
+      - name: Point bindgen at the NDK headers
+        run: |
+          NDK="$(ls -d "$ANDROID_SDK_ROOT"/ndk/28.* | sort -V | tail -1)"
+          echo "Using NDK $NDK"
+          echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot" >> "$GITHUB_ENV"
+
       - name: Build APK
         env:
           ORG_GRADLE_PROJECT_flickMod: "true"
