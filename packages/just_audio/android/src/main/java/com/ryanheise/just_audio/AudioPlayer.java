@@ -420,12 +420,56 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             default:
                 Log.e(TAG, "default ExoPlaybackException: " + exoError.getUnexpectedException().getMessage());
             }
-            // TODO: send both errorCode and type
-            sendError(exoError.type, exoError.getMessage(), mapOf("index", currentIndex));
+            // Flick Mod: pass the real cause on (HTTP status, content type, body
+            // start), not just "Source error", so it shows up in Flick's log.
+            sendError(exoError.type, exoError.getMessage() + " | " + describeCause(exoError), mapOf("index", currentIndex));
         } else {
             Log.e(TAG, "default PlaybackException: " + error.getMessage());
             sendError(error.errorCode, error.getMessage(), mapOf("index", currentIndex));
         }
+    }
+
+    private static String redact(String text) {
+        if (text == null) return "";
+        // Subsonic logins travel in the query string: never log them.
+        return text.replaceAll("([?&](?:u|p|t|s)=)[^&\\s]*", "$1***");
+    }
+
+    private static String describeCause(PlaybackException error) {
+        StringBuilder out = new StringBuilder(error.getErrorCodeName());
+        Throwable cause = error.getCause();
+        int depth = 0;
+        while (cause != null && depth++ < 4) {
+            out.append(" <- ").append(cause.getClass().getSimpleName());
+            if (cause.getMessage() != null) {
+                out.append(": ").append(redact(cause.getMessage()));
+            }
+            if (cause instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException http =
+                    (androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) cause;
+                out.append(" [HTTP ").append(http.responseCode);
+                if (http.responseMessage != null) out.append(' ').append(http.responseMessage);
+                java.util.List<String> type = http.headerFields.get("Content-Type");
+                if (type != null) out.append(", Content-Type ").append(type);
+                java.util.List<String> location = http.headerFields.get("Location");
+                if (location != null) out.append(", Location ").append(redact(location.toString()));
+                if (http.responseBody != null && http.responseBody.length > 0) {
+                    int n = Math.min(300, http.responseBody.length);
+                    out.append(", body: ").append(redact(new String(http.responseBody, 0, n, java.nio.charset.StandardCharsets.UTF_8)));
+                }
+                out.append(']');
+            }
+            if (cause instanceof androidx.media3.datasource.HttpDataSource.HttpDataSourceException) {
+                androidx.media3.datasource.DataSpec spec =
+                    ((androidx.media3.datasource.HttpDataSource.HttpDataSourceException) cause).dataSpec;
+                if (spec != null && spec.uri != null) {
+                    out.append(" [host ").append(spec.uri.getHost()).append(", path ").append(spec.uri.getPath())
+                        .append(", position ").append(spec.position).append(']');
+                }
+            }
+            cause = cause.getCause();
+        }
+        return out.toString();
     }
 
     private void completeSeek() {

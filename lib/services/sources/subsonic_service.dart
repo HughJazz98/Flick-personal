@@ -122,8 +122,13 @@ class SubsonicService implements NetworkSourceService {
   Uri _endpoint(NetworkServerEntity server, String method,
       [Map<String, dynamic> extra = const {}]) {
     final base = server.baseUrl.replaceAll(RegExp(r'/+$'), '');
+    final params = {..._authParams(server), ...extra};
+    // Flick Mod: audio endpoints return bytes, not JSON. Some Subsonic
+    // front ends (e.g. a Cloudflare Worker bridge) answer `f=json` on
+    // `stream` with a JSON body instead of audio, which ExoPlayer rejects.
+    if (method == 'stream' || method == 'download') params.remove('f');
     return Uri.parse('$base/rest/$method.view').replace(
-      queryParameters: {..._authParams(server), ...extra},
+      queryParameters: params,
     );
   }
 
