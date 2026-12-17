@@ -157,6 +157,12 @@ class PittMeters {
     this.snareRingHz = 0,
     this.snareHits = 0,
     this.protectionGainReductionDb = 0,
+    this.diagFormat = '',
+    this.diagSkip = '',
+    this.diagError = '',
+    this.diagProcessed = 0,
+    this.diagPassed = 0,
+    this.diagAudioAgeMs = -1,
   });
 
   /// Audio is flowing through the effects right now.
@@ -173,6 +179,14 @@ class PittMeters {
   final int snareHits;
   final double protectionGainReductionDb;
 
+  /// Diagnostics: what the processor last saw and did.
+  final String diagFormat;
+  final String diagSkip;
+  final String diagError;
+  final double diagProcessed;
+  final double diagPassed;
+  final double diagAudioAgeMs;
+
   factory PittMeters.fromMap(Map<dynamic, dynamic> m) {
     double d(String k) => (m[k] as num?)?.toDouble() ?? 0;
     return PittMeters(
@@ -186,6 +200,12 @@ class PittMeters {
       snareRingHz: d('snareRingHz'),
       snareHits: (m['snareHits'] as num?)?.toInt() ?? 0,
       protectionGainReductionDb: d('protectionGainReductionDb'),
+      diagFormat: (m['diagFormat'] as String?) ?? '',
+      diagSkip: (m['diagSkip'] as String?) ?? '',
+      diagError: (m['diagError'] as String?) ?? '',
+      diagProcessed: d('diagProcessed'),
+      diagPassed: d('diagPassed'),
+      diagAudioAgeMs: (m['diagAudioAgeMs'] as num?)?.toDouble() ?? -1,
     );
   }
 }

@@ -27,13 +27,19 @@ public final class PittAudioProcessor extends BaseAudioProcessor {
 
     @Override
     protected AudioFormat onConfigure(AudioFormat input) throws UnhandledAudioFormatException {
+        PittEffects.lastFormat = input.sampleRate + " Hz, " + input.channelCount + " ch, "
+            + encodingName(input.encoding);
+        Log.i(TAG, "configure: " + PittEffects.lastFormat);
         if (!PittNative.AVAILABLE) {
+            PittEffects.lastSkipReason = "effects library not loaded";
             return AudioFormat.NOT_SET;
         }
         boolean pcm = input.encoding == C.ENCODING_PCM_16BIT || input.encoding == C.ENCODING_PCM_FLOAT;
         if (!pcm || input.channelCount < 1 || input.channelCount > 2) {
+            PittEffects.lastSkipReason = "unsupported format, passing through";
             return AudioFormat.NOT_SET; // leave anything else alone
         }
+        PittEffects.lastSkipReason = "";
         return input; // same format out: no conversion when effects are off
     }
 
@@ -59,7 +65,19 @@ public final class PittAudioProcessor extends BaseAudioProcessor {
             failed = false;
         } catch (Throwable t) {
             Log.e(TAG, "effects setup failed; passing audio through", t);
+            PittEffects.lastError = "setup: " + t;
             failed = true;
+        }
+    }
+
+    private static String encodingName(int encoding) {
+        switch (encoding) {
+            case C.ENCODING_PCM_16BIT: return "16-bit";
+            case C.ENCODING_PCM_24BIT: return "24-bit";
+            case C.ENCODING_PCM_32BIT: return "32-bit";
+            case C.ENCODING_PCM_FLOAT: return "float";
+            case C.ENCODING_PCM_8BIT: return "8-bit";
+            default: return "encoding " + encoding;
         }
     }
 
@@ -86,7 +104,12 @@ public final class PittAudioProcessor extends BaseAudioProcessor {
         }
         ByteBuffer out = replaceOutputBuffer(bytes);
         PittEffects.Snapshot s = PittEffects.current;
+        PittEffects.lastBufferAtMs = System.currentTimeMillis();
         if (!s.anyOn || handle == 0 || failed) {
+            if (s.anyOn) {
+                PittEffects.lastSkipReason = failed ? "stopped after an error" : "not prepared";
+            }
+            PittEffects.framesPassedThrough += bytes / Math.max(1, inputAudioFormat.bytesPerFrame);
             out.put(input);
             out.flip();
             return;
@@ -95,6 +118,7 @@ public final class PittAudioProcessor extends BaseAudioProcessor {
             process(input, out, s);
         } catch (Throwable t) {
             Log.e(TAG, "effects failed; passing audio through", t);
+            PittEffects.lastError = "process: " + t;
             failed = true;
             input.position(start);
             out.clear();
@@ -129,7 +153,10 @@ public final class PittAudioProcessor extends BaseAudioProcessor {
             work.putFloat(i * 4, v);
         }
         input.position(base + samples * bytesPerSample);
-        PittNative.process(handle, work, frames);
+        if (!PittNative.process(handle, work, frames)) {
+            PittEffects.lastError = "bad output detected; block passed through";
+        }
+        PittEffects.framesProcessed += frames;
         out.order(ByteOrder.nativeOrder());
         if (is16) {
             for (int i = 0; i < samples; i++) {

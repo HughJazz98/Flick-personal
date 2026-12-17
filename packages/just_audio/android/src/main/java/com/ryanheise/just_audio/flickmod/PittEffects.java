@@ -51,6 +51,14 @@ public final class PittEffects {
     static volatile Snapshot current = new Snapshot(DEFAULTS.clone(), 0);
     static final AtomicInteger resetTuningGeneration = new AtomicInteger();
 
+    // Diagnostics shown on the effects screen.
+    static volatile String lastFormat = "none yet";
+    static volatile String lastSkipReason = "";
+    static volatile String lastError = "";
+    static volatile long framesProcessed;
+    static volatile long framesPassedThrough;
+    static volatile long lastBufferAtMs;
+
     // Latest meters from whichever processor ran last.
     private static final float[] meters = new float[8];
     private static volatile long metersAtMs;
@@ -92,6 +100,12 @@ public final class PittEffects {
         out.put("snareRingHz", (double) m[5]);
         out.put("snareHits", (int) m[6]);
         out.put("protectionGainReductionDb", (double) (live ? m[7] : 0));
+        out.put("diagFormat", lastFormat);
+        out.put("diagSkip", lastSkipReason);
+        out.put("diagError", lastError);
+        out.put("diagProcessed", (double) framesProcessed);
+        out.put("diagPassed", (double) framesPassedThrough);
+        out.put("diagAudioAgeMs", (double) (lastBufferAtMs == 0 ? -1 : System.currentTimeMillis() - lastBufferAtMs));
         return out;
     }
 

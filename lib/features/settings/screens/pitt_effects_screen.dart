@@ -67,6 +67,8 @@ class _PittEffectsScreenState extends State<PittEffectsScreen> {
               const SizedBox(height: AppConstants.spacingLg),
               ..._protection(s, m),
               const SizedBox(height: AppConstants.spacingLg),
+              _Diagnostics(meters: m),
+              const SizedBox(height: AppConstants.spacingLg),
               SettingsCard(
                 children: [
                   ActionButton(
@@ -462,6 +464,49 @@ class _EngineNotice extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _Diagnostics extends StatelessWidget {
+  const _Diagnostics({required this.meters});
+
+  final PittMeters? meters;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = meters;
+    String secs(double frames) =>
+        frames <= 0 ? '0' : (frames / 48000).toStringAsFixed(0);
+    final lines = m == null
+        ? ['No answer from the player yet.']
+        : [
+            'Last format: ${m.diagFormat.isEmpty ? '—' : m.diagFormat}',
+            'Audio last seen: ${m.diagAudioAgeMs < 0 ? 'never' : m.diagAudioAgeMs < 1500 ? 'now' : '${(m.diagAudioAgeMs / 1000).round()} s ago'}',
+            'Processed ≈${secs(m.diagProcessed)} s · passed through ≈${secs(m.diagPassed)} s',
+            if (m.diagSkip.isNotEmpty) 'Skipping: ${m.diagSkip}',
+            if (m.diagError.isNotEmpty) 'Error: ${m.diagError}',
+          ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SettingsSectionHeader('Diagnostics'),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(AppConstants.spacingMd),
+          decoration: BoxDecoration(
+            color: AppColors.glassBackgroundStrong,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: SelectableText(
+            lines.join('\n'),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: context.adaptiveTextSecondary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
