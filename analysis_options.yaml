@@ -11,6 +11,8 @@ analyzer:
   exclude:
     # Vendored build tooling shipped by flutter_rust_bridge; not app code.
     - "rust_builder/**"
+    # Vendored just_audio (Flick Mod effects live in its Android code).
+    - "packages/**"
     # Generated code (isar, freezed, flutter_rust_bridge) emits experimental API lints.
     - "**/*.g.dart"
     - "**/*.freezed.dart"

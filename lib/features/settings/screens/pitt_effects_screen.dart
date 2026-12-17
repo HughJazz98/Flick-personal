@@ -9,7 +9,6 @@ import 'package:flick/core/theme/app_colors.dart';
 import 'package:flick/features/settings/widgets/settings_widgets.dart';
 import 'package:flick/services/pitt_effects_service.dart';
 import 'package:flick/services/player_service.dart';
-import 'package:flick/src/rust/api/pitt_api.dart' show PittEffectsMeters;
 
 /// Flick Mod: PittPlayer-lite effect chain.
 /// Order: Psychoacoustic Bass -> (Flick EQ) -> FET Compressor ->
@@ -24,13 +23,13 @@ class PittEffectsScreen extends StatefulWidget {
 class _PittEffectsScreenState extends State<PittEffectsScreen> {
   final _service = PittEffectsService.instance;
   Timer? _meterTimer;
-  PittEffectsMeters? _meters;
+  PittMeters? _meters;
 
   @override
   void initState() {
     super.initState();
-    _meterTimer = Timer.periodic(const Duration(milliseconds: 120), (_) {
-      final m = _service.meters();
+    _meterTimer = Timer.periodic(const Duration(milliseconds: 120), (_) async {
+      final m = await _service.meters();
       if (mounted && m != null) setState(() => _meters = m);
     });
   }
@@ -56,7 +55,7 @@ class _PittEffectsScreenState extends State<PittEffectsScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _EngineNotice(active: s.anyEffectEnabled),
+              _EngineNotice(active: s.anyEffectEnabled, meters: m),
               const SizedBox(height: AppConstants.spacingLg),
               ..._bass(s),
               const SizedBox(height: AppConstants.spacingLg),
@@ -130,7 +129,7 @@ class _PittEffectsScreenState extends State<PittEffectsScreen> {
     ),
   ];
 
-  List<Widget> _fet(PittEffects s, PittEffectsMeters? m) => [
+  List<Widget> _fet(PittEffects s, PittMeters? m) => [
     const SettingsSectionHeader('FET Compressor'),
     SettingsCard(
       children: [
@@ -216,7 +215,7 @@ class _PittEffectsScreenState extends State<PittEffectsScreen> {
     ),
   ];
 
-  List<Widget> _snare(PittEffects s, PittEffectsMeters? m) {
+  List<Widget> _snare(PittEffects s, PittMeters? m) {
     String readout() {
       if (m == null) return 'Waiting for audio…';
       final body = m.snareBodyHz > 0 ? '${m.snareBodyHz.round()} Hz' : '—';
@@ -367,7 +366,7 @@ class _PittEffectsScreenState extends State<PittEffectsScreen> {
     ),
   ];
 
-  List<Widget> _protection(PittEffects s, PittEffectsMeters? m) => [
+  List<Widget> _protection(PittEffects s, PittMeters? m) => [
     const SettingsSectionHeader('Sound Protection'),
     SettingsCard(
       children: [
@@ -405,9 +404,10 @@ class _PittEffectsScreenState extends State<PittEffectsScreen> {
 }
 
 class _EngineNotice extends StatelessWidget {
-  const _EngineNotice({required this.active});
+  const _EngineNotice({required this.active, required this.meters});
 
   final bool active;
+  final PittMeters? meters;
 
   @override
   Widget build(BuildContext context) {
@@ -415,16 +415,25 @@ class _EngineNotice extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: player.usingRustBackendNotifier,
       builder: (context, onRust, _) {
+        final m = meters;
         final String text;
-        if (!active) {
-          text =
-              'Turn on any effect below. Playback then moves to Flick\'s '
-              'Rust engine (works for local files and Navidrome streams).';
+        var good = false;
+        if (m != null && !m.available) {
+          text = 'The effects library failed to load on this phone.';
         } else if (onRust) {
-          text = 'Effects are running.';
-        } else {
           text =
-              'Effects start on the Rust engine the next time you press play.';
+              'Flick is using its Rust/bit-perfect engine right now. The '
+              'effects run in Flick\'s standard engine, so they are bypassed '
+              'until playback is back on it.';
+        } else if (!active) {
+          text =
+              'Turn on any effect below. They run inside Flick\'s standard '
+              'player, for local files and Navidrome streams alike.';
+        } else if (m != null && m.live) {
+          text = 'Effects are running.';
+          good = true;
+        } else {
+          text = 'Effects are on. They start working as soon as music plays.';
         }
         return Container(
           width: double.infinity,
@@ -436,7 +445,7 @@ class _EngineNotice extends StatelessWidget {
           child: Row(
             children: [
               Icon(
-                active && onRust ? LucideIcons.circleCheck : LucideIcons.info,
+                good ? LucideIcons.circleCheck : LucideIcons.info,
                 size: 18,
                 color: context.adaptiveTextSecondary,
               ),

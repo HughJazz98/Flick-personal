@@ -2,11 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:flick/services/pitt_engine_hint.dart';
 import 'package:flick/services/player_service.dart';
-import 'package:flick/src/rust/api/pitt_api.dart' as pitt;
 
 /// Flick Mod effect settings (PittPlayer-style chain).
 @immutable
@@ -142,46 +141,66 @@ class PittEffects {
   /// Copy with some values replaced, by JSON key (keeps the class short).
   PittEffects copyWithValues(Map<String, Object> changes) =>
       PittEffects.fromJson({...toJson(), ...changes});
-
-  pitt.PittEffectsConfig toConfig() => pitt.PittEffectsConfig(
-    bassEnabled: bassEnabled,
-    bassCutoffHz: bassCutoffHz,
-    bassAmount: bassAmount,
-    bassDelta: bassDelta,
-    fetEnabled: fetEnabled,
-    fetInputDb: fetInputDb,
-    fetOutputDb: fetOutputDb,
-    fetAttackUs: fetAttackUs,
-    fetReleaseMs: fetReleaseMs,
-    fetRatio: fetRatio,
-    fetOversample: fetOversample,
-    fetDelta: fetDelta,
-    snareEnabled: snareEnabled,
-    snareAmountDb: snareAmountDb,
-    snareLengthMs: snareLengthMs,
-    snareQ: snareQ,
-    snareAutoTune: snareAutoTune,
-    snareManualHz: snareManualHz,
-    snareSensitivity: snareSensitivity,
-    snareTargetRing: snareTargetRing,
-    snareDelta: snareDelta,
-    widthEnabled: widthEnabled,
-    widthPercent: widthPercent,
-    widthDelta: widthDelta,
-    protectionEnabled: protectionEnabled,
-    protectionCeilingDb: protectionCeilingDb,
-  );
 }
 
-/// Owns the Flick Mod effect settings: persists them, pushes them to the Rust
-/// engine, keeps playback on the Rust engine while an effect is on, and makes
-/// the snare tuner relearn on every new track.
+/// Meter readings from the audio processor inside Flick's standard player.
+@immutable
+class PittMeters {
+  const PittMeters({
+    this.live = false,
+    this.available = true,
+    this.fetGainReductionDb = 0,
+    this.fetMakeupDb = 0,
+    this.snareBoostDb = 0,
+    this.snareLockedHz = 0,
+    this.snareBodyHz = 0,
+    this.snareRingHz = 0,
+    this.snareHits = 0,
+    this.protectionGainReductionDb = 0,
+  });
+
+  /// Audio is flowing through the effects right now.
+  final bool live;
+
+  /// The effects library loaded on this phone.
+  final bool available;
+  final double fetGainReductionDb;
+  final double fetMakeupDb;
+  final double snareBoostDb;
+  final double snareLockedHz;
+  final double snareBodyHz;
+  final double snareRingHz;
+  final int snareHits;
+  final double protectionGainReductionDb;
+
+  factory PittMeters.fromMap(Map<dynamic, dynamic> m) {
+    double d(String k) => (m[k] as num?)?.toDouble() ?? 0;
+    return PittMeters(
+      live: m['live'] == true,
+      available: m['available'] != false,
+      fetGainReductionDb: d('fetGainReductionDb'),
+      fetMakeupDb: d('fetMakeupDb'),
+      snareBoostDb: d('snareBoostDb'),
+      snareLockedHz: d('snareLockedHz'),
+      snareBodyHz: d('snareBodyHz'),
+      snareRingHz: d('snareRingHz'),
+      snareHits: (m['snareHits'] as num?)?.toInt() ?? 0,
+      protectionGainReductionDb: d('protectionGainReductionDb'),
+    );
+  }
+}
+
+/// Owns the Flick Mod effect settings: persists them and hands them to the
+/// effect processor inside Flick's standard player (Media3/ExoPlayer, the
+/// engine Flick uses by default), and makes the snare tuner relearn on every
+/// new track. No engine switching: the effects run where playback already is.
 class PittEffectsService {
   PittEffectsService._();
 
   static final PittEffectsService instance = PittEffectsService._();
 
   static const _prefsKey = 'flick_mod_pitt_effects_v1';
+  static const _channel = MethodChannel('flick_mod/effects');
 
   final ValueNotifier<PittEffects> settings = ValueNotifier(
     const PittEffects(),
@@ -216,56 +235,39 @@ class PittEffectsService {
       final id = player.currentSongNotifier.value?.id;
       if (id == null || id == _lastSongId) return;
       _lastSongId = id;
-      try {
-        pitt.pittResetSnareTuning();
-      } catch (_) {}
+      relearnSnare();
     });
   }
 
   void update(PittEffects next) {
-    final wasActive = settings.value.anyEffectEnabled;
     settings.value = next;
     _push(next);
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 400), _save);
-    if (wasActive != next.anyEffectEnabled) {
-      unawaited(
-        PlayerService()
-            .applyEffectsRouteChange(
-              reason: next.anyEffectEnabled
-                  ? 'Flick Mod effects on'
-                  : 'Flick Mod effects off',
-            )
-            .catchError((Object e) {
-              debugPrint('[FlickMod] engine switch failed: $e');
-            }),
-      );
-    }
   }
 
   void reset() => update(const PittEffects());
 
   void relearnSnare() {
-    try {
-      pitt.pittResetSnareTuning();
-    } catch (_) {}
+    _channel.invokeMethod<void>('resetSnareTuning').catchError((Object e) {
+      debugPrint('[FlickMod] relearn failed: $e');
+    });
   }
 
-  pitt.PittEffectsMeters? meters() {
+  Future<PittMeters?> meters() async {
     try {
-      return pitt.pittGetMeters();
+      final m = await _channel.invokeMethod<Map<dynamic, dynamic>>('meters');
+      return m == null ? null : PittMeters.fromMap(m);
     } catch (_) {
       return null;
     }
   }
 
   void _push(PittEffects s) {
-    PittEngineHint.active = s.anyEffectEnabled;
-    try {
-      pitt.pittSetEffects(config: s.toConfig());
-    } catch (e) {
+    _channel.invokeMethod<bool>('set', s.toJson()).catchError((Object e) {
       debugPrint('[FlickMod] could not apply effect settings: $e');
-    }
+      return false;
+    });
   }
 
   Future<void> _save() async {

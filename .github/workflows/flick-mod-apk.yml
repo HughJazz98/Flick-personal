@@ -120,6 +120,9 @@ jobs:
           ORG_GRADLE_PROJECT_flickMod: "true"
         run: flutter build apk --release --flavor full --target-platform android-arm64
 
+      - name: Effects library is in the APK
+        run: unzip -l build/app/outputs/flutter-apk/app-full-release.apk | grep -E "lib/arm64-v8a/libflickmod_dsp.so"
+
       - name: Rename
         run: |
           mkdir -p out

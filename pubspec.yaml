@@ -100,6 +100,9 @@ flutter_launcher_icons:
 # while keeping build_runner compatible with the cached toolchain versions.
 dependency_overrides:
   analyzer: 8.1.1
+  # Flick Mod: just_audio with the PittPlayer-lite effects in its Android player.
+  just_audio:
+    path: packages/just_audio
   dart_style: 3.1.2
 
 flutter:
