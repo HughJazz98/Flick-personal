@@ -4509,6 +4509,13 @@ class PlayerService {
     // Headers must travel with the URL: WebDAV returns Basic auth and
     // ExoPlayer fetches the stream itself.
     if (song.isNetworkSource) {
+      // Flick Mod: a song that was already downloaded (prefetch, earlier
+      // play) plays from that copy instead of being fetched again: on a
+      // metered server every fetch can cost.
+      final cached = await RemoteSourceService.instance.cachedPath(song);
+      if (cached != null && cached.isNotEmpty) {
+        return (uri: _toPlaybackUri(cached), headers: const <String, String>{});
+      }
       try {
         final http = await RemoteSourceService.instance.resolveHttpPlayback(
           song,

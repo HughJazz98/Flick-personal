@@ -8,6 +8,7 @@ import '../data/repositories/song_repository.dart';
 import '../models/song.dart';
 import '../src/rust/api/audio_api.dart' as rust_audio;
 import '../src/rust/api/scanner.dart' as rust_scanner;
+import 'network_cache_service.dart';
 import 'sources/network_source_service.dart';
 
 typedef NetworkMetadataWriter =
@@ -138,6 +139,22 @@ class RemoteSourceService {
       AppLog.instance.add('Network metadata backfill result=failed');
     } finally {
       _probing.remove(song.id);
+    }
+  }
+
+  /// Flick Mod: the already-downloaded copy of [song], or null. Never touches
+  /// the network, so it costs nothing on metered servers.
+  Future<String?> cachedPath(Song song) async {
+    if (!song.isNetworkSource || song.remoteId == null) return null;
+    try {
+      final server = await _serverFor(song);
+      return await NetworkCacheService().getPath(
+        server.id,
+        song.remoteId!,
+        extension: song.fileType,
+      );
+    } catch (_) {
+      return null;
     }
   }
 
